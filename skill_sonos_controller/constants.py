@@ -62,3 +62,8 @@ HTTP_REQUEST_TIMEOUT = 10
 PLAYBACK_START_TIMEOUT = 5.0
 PLAYBACK_START_GRACE = 1.5
 PLAYBACK_START_POLL = 0.25
+
+# Speakers converge on a new group layout in well under a second, while SoCo
+# caches the layout it last read for five seconds.
+TOPOLOGY_SETTLE_TIMEOUT = 2.0
+TOPOLOGY_SETTLE_POLL = 0.1
