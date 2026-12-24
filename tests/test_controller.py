@@ -751,6 +751,33 @@ def test_exact_volume_and_mute_target_individual_group_member():
         controller.set_volume(101, "Kitchen")
 
 
+@pytest.mark.parametrize(
+    ("command", "code"),
+    [("next", "711"), ("previous", "711"), ("pause", "701"), ("stop", "701")],
+)
+def test_transport_with_nothing_to_do_is_not_a_failure(
+    controller, device, monkeypatch, command, code
+):
+    """Next on the last track answers UPnP 711; the speaker is where it can be."""
+
+    def refuse():
+        raise SoCoUPnPException("Illegal seek target", code, "")
+
+    monkeypatch.setattr(device, command, refuse)
+
+    assert controller.run_command(command) == 0
+
+
+def test_other_transport_errors_are_still_raised(controller, device, monkeypatch):
+    def refuse():
+        raise SoCoUPnPException("Action failed", "501", "")
+
+    monkeypatch.setattr(device, "next", refuse)
+
+    with pytest.raises(SoCoUPnPException, match="Action failed"):
+        controller.run_command("next")
+
+
 def test_group_all_and_ungroup_coordinator_are_predictable():
     office = FakeDevice("Office")
     kitchen = FakeDevice("Kitchen")

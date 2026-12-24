@@ -138,8 +138,7 @@ in a container.
 ## Development
 
 The supported runtime matrix is Python 3.11, 3.12, 3.13, and 3.14. The SoCo
-constraint currently resolves to 0.31.2, the latest published release, while
-allowing compatible 0.31 patch updates. CI also runs against the current OVOS
+constraint accepts 0.33.2 and later 0.33 patch releases. CI also runs against the current OVOS
 alpha constraint set so newer workshop and bus APIs cannot regress silently.
 
 The integration is separated from the OVOS voice layer and can be tested
@@ -208,7 +207,7 @@ Live validation of each paid provider still requires an account for that
 provider. Unit tests cover the shared SMAPI search and authentication contract,
 including dynamically advertised names and provider-specific categories.
 Direct search and authentication also inherit
-[SoCo's upstream provider limitations](https://pypi.org/project/soco/0.31.2/);
+[SoCo's upstream provider limitations](https://pypi.org/project/soco/0.33.2/);
 its current release still describes music-service support as unstable.
 
 ## Languages
