@@ -25,6 +25,7 @@ from skill_sonos_controller.exceptions import (
     CategoryNotSupportedError,
     NoResultsError,
     NoSpeakersError,
+    PlaybackNotStartedError,
     ServiceNotFoundError,
     SpeakerNotFoundError,
 )
@@ -265,6 +266,7 @@ def test_playback_intent_handlers_delegate_to_the_shared_path(
         (AmbiguousSpeakerError(), "error.speaker"),
         (NoSpeakersError(), "error.discovery"),
         (OSError("offline"), "error.sonos"),
+        (PlaybackNotStartedError("did not start"), "error.sonos"),
     ],
 )
 def test_playback_failures_have_specific_dialogs(failure, expected):

@@ -17,6 +17,7 @@ from skill_sonos_controller.exceptions import (
     AuthenticationNotSupportedError,
     CategoryNotSupportedError,
     NoResultsError,
+    PlaybackNotStartedError,
     ServiceNotFoundError,
 )
 
@@ -147,6 +148,7 @@ class FakeDevice:
         self.calls = []
         self.queued = []
         self.queue_error = None
+        self.play_uri_error = None
         self.state = state
         self.group = SimpleNamespace(members=[self], coordinator=self)
 
@@ -166,8 +168,13 @@ class FakeDevice:
     def play_from_queue(self, index):
         self.calls.append(("play_from_queue", index))
 
-    def play_uri(self, uri, title=""):
-        self.calls.append(("play_uri", uri, title))
+    def play_uri(self, uri, title="", force_radio=False):
+        if self.play_uri_error and not force_radio:
+            raise self.play_uri_error
+        if force_radio:
+            self.calls.append(("play_uri", uri, title, "radio"))
+        else:
+            self.calls.append(("play_uri", uri, title))
 
     def pause(self):
         self.calls.append("pause")
@@ -523,6 +530,121 @@ def test_queue_stream_error_resolves_provider_m3u_and_plays_directly(
         "A New Episode",
     ) in device.calls
     assert ("play_from_queue", 0) not in device.calls
+
+
+def _direct_stream(device, title, item_type):
+    """A TuneIn item Sonos will not queue, whose media URI is used as is."""
+    media = item(title, can_enumerate=False, item_type=item_type)
+    FakeMusicService.categories["TuneIn"] = ["stations"]
+    FakeMusicService.results[("TuneIn", "stations", title)] = [media]
+    FakeMusicService.media_uris[("TuneIn", media.id)] = "rtsp://radio.example/live"
+    device.queue_error = SoCoUPnPException("rejected", "800", "")
+    return media
+
+
+def test_live_station_is_started_as_a_radio_stream(controller, device):
+    """A plain URI start of a station is refused with UPnP 714 by real speakers."""
+    _direct_stream(device, "Radio Séjour", "stream")
+
+    controller.search_and_play("TuneIn", "living room", "stations", "Radio Séjour")
+
+    assert ("play_uri", "rtsp://radio.example/live", "Radio Séjour", "radio") in (
+        device.calls
+    )
+
+
+def test_on_demand_item_falls_back_to_radio_only_on_illegal_mime_type(
+    controller, device
+):
+    _direct_stream(device, "Émission du soir", "track")
+    device.play_uri_error = SoCoUPnPException("Illegal MIME-Type", "714", "")
+
+    controller.search_and_play("TuneIn", "living room", "stations", "Émission du soir")
+
+    assert device.calls[-1] == (
+        "play_uri",
+        "rtsp://radio.example/live",
+        "Émission du soir",
+        "radio",
+    )
+
+
+def test_other_direct_start_errors_are_not_retried(controller, device):
+    _direct_stream(device, "Émission du soir", "track")
+    device.play_uri_error = SoCoUPnPException("Action failed", "501", "")
+
+    with pytest.raises(SoCoUPnPException, match="Action failed"):
+        controller.search_and_play(
+            "TuneIn", "living room", "stations", "Émission du soir"
+        )
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def _controller_with_clock(device, clock):
+    instance = SonosController(
+        discoverer=lambda **_kwargs: {device},
+        music_service_cls=FakeMusicService,
+        music_library_cls=FakeLibrary,
+        account_cls=FakeAccount,
+        sleep=clock.sleep,
+        clock=clock,
+    )
+    instance.refresh()
+    return instance
+
+
+def test_a_start_the_speaker_accepts_but_never_plays_is_reported():
+    """Tracks on an offline share are queued, accepted, and stay stopped."""
+    clock = FakeClock()
+    device = FakeDevice(state="STOPPED")
+    controller = _controller_with_clock(device, clock)
+    FakeMusicService.results[("Spotify", "tracks", "Chanson")] = [item("Chanson")]
+
+    with pytest.raises(PlaybackNotStartedError, match="STOPPED"):
+        controller.search_and_play("Spotify", "living room", "tracks", "Chanson")
+
+    assert device.calls[-1] == "stop"
+    assert 1.5 <= clock.now < 5.0
+
+
+def test_a_queue_that_only_skips_is_stopped_at_the_deadline():
+    """Unplayable items keep the speaker transitioning while it skips them."""
+    clock = FakeClock()
+    device = FakeDevice(state="TRANSITIONING")
+    controller = _controller_with_clock(device, clock)
+    FakeMusicService.results[("Spotify", "tracks", "Chanson")] = [item("Chanson")]
+
+    with pytest.raises(PlaybackNotStartedError, match="TRANSITIONING"):
+        controller.search_and_play("Spotify", "living room", "tracks", "Chanson")
+
+    assert device.calls[-1] == "stop"
+    assert clock.now >= 5.0
+
+
+def test_a_slow_start_that_reaches_playing_is_a_success():
+    clock = FakeClock()
+    device = FakeDevice(state="TRANSITIONING")
+    controller = _controller_with_clock(device, clock)
+    FakeMusicService.results[("Spotify", "tracks", "Chanson")] = [item("Chanson")]
+    states = iter(["TRANSITIONING", "STOPPED", "TRANSITIONING", "PLAYING"])
+    device.get_current_transport_info = lambda: {
+        "current_transport_state": next(states)
+    }
+
+    result = controller.search_and_play("Spotify", "living room", "tracks", "Chanson")
+
+    assert result.title == "Chanson"
+    assert "stop" not in device.calls
 
 
 def test_queue_errors_other_than_804_are_not_masked(controller, device):

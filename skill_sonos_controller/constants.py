@@ -55,3 +55,10 @@ CATEGORY_ALIASES = {
 # This service only stores the temporary registration URL and link metadata.
 DEFAULT_URL_SHORTENER = "https://sonos.smartgic.io"
 HTTP_REQUEST_TIMEOUT = 10
+
+# A healthy start reaches PLAYING in about one second. A speaker that is still
+# stopped after the grace period, or still transitioning at the deadline, is
+# skipping content it cannot play.
+PLAYBACK_START_TIMEOUT = 5.0
+PLAYBACK_START_GRACE = 1.5
+PLAYBACK_START_POLL = 0.25

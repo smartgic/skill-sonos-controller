@@ -31,6 +31,7 @@ from .exceptions import (
     CategoryNotSupportedError,
     NoResultsError,
     NoSpeakersError,
+    PlaybackNotStartedError,
     ServiceNotFoundError,
     SpeakerNotFoundError,
 )
@@ -305,6 +306,9 @@ class SonosControllerSkill(OVOSSkill):
             self.speak_dialog("error.speaker", data={"speaker": speaker})
         except NoSpeakersError:
             self.speak_dialog("error.discovery")
+        except PlaybackNotStartedError as error:
+            LOG.warning("Sonos accepted %s but did not play it: %s", query, error)
+            self.speak_dialog("error.sonos")
         except (OSError, SoCoException, requests.RequestException) as error:
             LOG.exception("Sonos could not play %s: %s", query, error)
             self.speak_dialog("error.sonos")

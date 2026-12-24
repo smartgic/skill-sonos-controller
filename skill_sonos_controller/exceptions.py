@@ -35,3 +35,7 @@ class AuthenticationRequiredError(SonosControllerError):
 
 class AuthenticationNotSupportedError(SonosControllerError):
     """SoCo cannot authenticate the selected service's auth scheme."""
+
+
+class PlaybackNotStartedError(SonosControllerError):
+    """The speaker accepted the request but never started playing."""
