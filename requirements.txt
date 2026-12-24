@@ -5,4 +5,4 @@ ovos-utils>=0.7.0,<1.0.0
 ovos-workshop>=8.0.0,<10.0.0
 padacioso>=1.0.0,<3.0.0
 requests>=2.31.0,<3.0.0
-soco>=0.31.2,<0.32.0
+soco>=0.33.2,<0.34.0

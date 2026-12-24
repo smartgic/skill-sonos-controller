@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "OpenVoiceOS skill for controlling Sonos speakers and music services"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT"
+license = "BSD-3-Clause"
 license-files = ["LICENSE"]
 authors = [
   { name = "Gaëtan Trellu", email = "gaetan.trellu@smartgic.io" }
@@ -31,7 +31,7 @@ dependencies = [
   "ovos-workshop>=8.0.0,<10.0.0",
   "padacioso>=1.0.0,<3.0.0",
   "requests>=2.31.0,<3.0.0",
-  "soco>=0.31.2,<0.32.0",
+  "soco>=0.33.2,<0.34.0",
 ]
 
 [project.optional-dependencies]

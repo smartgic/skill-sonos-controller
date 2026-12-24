@@ -48,6 +48,11 @@ _MEDIA_URI_TIMEOUT = 10
 # on-demand SMAPI items when they cannot be inserted into a queue. Both remain
 # directly playable through the provider's getMediaURI endpoint.
 _DIRECT_PLAY_FALLBACK_CODES = frozenset({"800", "804"})
+# 701: the transport cannot make this transition (pause on a source that only
+# stops, play with nothing to play). 711: there is no track to seek to (next on
+# the last track, previous on the first, either one on a radio stream). The
+# speaker is in the state the request can reach, so neither is a failure.
+_NOTHING_TO_DO_CODES = frozenset({"701", "711"})
 
 
 def normalize_name(value: str | None) -> str:
@@ -307,7 +312,12 @@ class SonosController:
             elif command in {"pause", "stop"} and not self._valid_music_source(device):
                 continue
             else:
-                getattr(device, command)()
+                try:
+                    getattr(device, command)()
+                except SoCoUPnPException as error:
+                    if str(error.error_code) not in _NOTHING_TO_DO_CODES:
+                        raise
+                    continue
             count += 1
         return count
 
