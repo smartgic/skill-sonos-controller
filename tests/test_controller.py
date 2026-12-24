@@ -19,6 +19,7 @@ from skill_sonos_controller.exceptions import (
     NoResultsError,
     PlaybackNotStartedError,
     ServiceNotFoundError,
+    SettingNotAppliedError,
 )
 
 SERVICES = {
@@ -209,6 +210,9 @@ class FakeDevice:
         self.calls.append("unjoin")
         old_group = self.group
         old_group.members.remove(self)
+        if old_group.coordinator is self and old_group.members:
+            # Real speakers hand the music to a remaining room.
+            old_group.coordinator = old_group.members[0]
         self.group = SimpleNamespace(members=[self], coordinator=self)
 
 
@@ -900,7 +904,8 @@ def test_other_transport_errors_are_still_raised(controller, device, monkeypatch
         controller.run_command("next")
 
 
-def test_group_all_and_ungroup_coordinator_are_predictable():
+def test_group_all_then_the_leader_leaves_and_the_others_keep_the_group():
+    """Measured on real speakers: the room that leaves goes quiet, alone."""
     office = FakeDevice("Office")
     kitchen = FakeDevice("Kitchen")
     library = FakeDevice("Library")
@@ -912,10 +917,116 @@ def test_group_all_and_ungroup_coordinator_are_predictable():
     assert controller.group_all("Office") == 2
     assert kitchen.group.coordinator is office
     assert library.group.coordinator is office
-    assert controller.ungroup_speaker("Office") == 2
+    assert controller.ungroup_speaker("Office") == 1
     assert office.group.members == [office]
-    assert kitchen.group.members == [kitchen]
-    assert library.group.members == [library]
+    assert office.calls[-1] == "unjoin"
+    assert "unjoin" not in kitchen.calls
+    assert "unjoin" not in library.calls
+    assert kitchen.group is library.group
+    assert set(kitchen.group.members) == {kitchen, library}
+    assert kitchen.group.coordinator in (kitchen, library)
+    assert controller.ungroup_speaker("Office") == 0
+
+
+class StaleTopology:
+    """SoCo's layout cache: reads stay old until the cache is cleared twice."""
+
+    def __init__(self, device, fresh_group, clears_needed=2):
+        self.device = device
+        self.fresh_group = fresh_group
+        self.clears_needed = clears_needed
+        self.clears = 0
+
+    def clear_cache(self):
+        self.clears += 1
+        if self.clears >= self.clears_needed:
+            self.device.group = self.fresh_group
+
+
+def test_grouping_waits_until_the_speakers_report_the_new_layout():
+    """A read taken right after a join can be the old layout for five seconds."""
+    clock = FakeClock()
+    office = FakeDevice("Office")
+    library = FakeDevice("Bibliothèque")
+    controller = SonosController(
+        discoverer=lambda **_kwargs: {office, library},
+        sleep=clock.sleep,
+        clock=clock,
+    )
+    controller.speakers = (office, library)
+    joined = SimpleNamespace(members=[office, library], coordinator=office)
+    alone = library.group
+
+    def join(coordinator):
+        library.calls.append(("join", coordinator.player_name))
+        library.group = alone  # the cached, stale layout
+        # One household shares one layout cache, as in SoCo.
+        shared = StaleTopology(library, joined)
+        library.zone_group_state = shared
+        office.zone_group_state = shared
+
+    library.join = join
+
+    assert controller.group_speakers("Office", ["Bibliothèque"]) == 1
+    assert library.group is joined
+    assert library.zone_group_state.clears == 2
+    assert 0 < clock.now < 2.0
+
+
+def test_a_layout_that_never_settles_does_not_hang():
+    clock = FakeClock()
+    office = FakeDevice("Office")
+    library = FakeDevice("Bibliothèque")
+    controller = SonosController(
+        discoverer=lambda **_kwargs: {office, library},
+        sleep=clock.sleep,
+        clock=clock,
+    )
+    controller.speakers = (office, library)
+    library.join = lambda coordinator: None
+
+    assert controller.group_speakers("Office", ["Bibliothèque"]) == 1
+    assert 2.0 <= clock.now < 2.5
+
+
+def test_playing_on_a_group_member_names_the_room_that_was_asked():
+    coordinator = FakeDevice("Séjour", uid="coordinator")
+    member = FakeDevice("Cuisine", uid="member")
+    group = SimpleNamespace(members=[coordinator, member], coordinator=coordinator)
+    coordinator.group = group
+    member.group = group
+    controller = SonosController(
+        discoverer=lambda **_kwargs: {coordinator, member},
+        music_service_cls=FakeMusicService,
+        music_library_cls=FakeLibrary,
+        account_cls=FakeAccount,
+    )
+    controller.refresh()
+    FakeMusicService.results[("Spotify", "tracks", "Chanson")] = [item("Chanson")]
+
+    result = controller.search_and_play("Spotify", "cuisine", "tracks", "Chanson")
+
+    assert result.speaker == "Cuisine"
+    assert coordinator.queued and not member.queued
+
+
+def test_shuffle_a_cast_session_ignores_is_reported_not_confirmed(controller, device):
+    """AirPlay and Spotify Connect accept shuffle and repeat and keep their own."""
+
+    class CastSession(FakeDevice):
+        @property
+        def shuffle(self):
+            return False
+
+        @shuffle.setter
+        def shuffle(self, _value):
+            pass
+
+    cast = CastSession("Salon")
+    controller.speakers = (cast,)
+
+    with pytest.raises(SettingNotAppliedError, match="shuffle"):
+        controller.set_playback_option("shuffle", True, "Salon")
 
 
 def test_home_theater_source_night_and_speech_controls(controller, device):

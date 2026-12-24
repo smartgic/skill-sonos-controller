@@ -26,6 +26,8 @@ from .constants import (
     PLAYBACK_START_GRACE,
     PLAYBACK_START_POLL,
     PLAYBACK_START_TIMEOUT,
+    TOPOLOGY_SETTLE_POLL,
+    TOPOLOGY_SETTLE_TIMEOUT,
 )
 from .exceptions import (
     AmbiguousSpeakerError,
@@ -36,6 +38,7 @@ from .exceptions import (
     NoSpeakersError,
     PlaybackNotStartedError,
     ServiceNotFoundError,
+    SettingNotAppliedError,
     SpeakerNotFoundError,
 )
 
@@ -340,7 +343,12 @@ class SonosController:
     def set_playback_option(
         self, option: str, enabled: bool, speaker: str | None = None
     ) -> int:
-        """Toggle shuffle or repeat without changing the other option."""
+        """Toggle shuffle or repeat without changing the other option.
+
+        A room playing a cast session (AirPlay, Spotify Connect) accepts the
+        change and ignores it, so the value is read back before it is
+        reported as done.
+        """
         if option not in {"repeat", "shuffle"}:
             raise ValueError(f"Unsupported Sonos playback option: {option}")
         targets = (
@@ -353,6 +361,10 @@ class SonosController:
             if self.transport_state(device) != "PLAYING":
                 continue
             setattr(device, option, bool(enabled))
+            if bool(getattr(device, option)) != bool(enabled):
+                raise SettingNotAppliedError(
+                    f"{device.player_name} did not apply {option}"
+                )
             count += 1
         return count
 
@@ -414,7 +426,7 @@ class SonosController:
             self.resolve_speaker(name, coordinator=False) for name in member_names
         )
         coordinator_uid = str(getattr(coordinator, "uid", coordinator.player_name))
-        changed = 0
+        joined = []
         for member in members:
             member_uid = str(getattr(member, "uid", member.player_name))
             if member_uid == coordinator_uid:
@@ -425,8 +437,15 @@ class SonosController:
             ):
                 continue
             member.join(coordinator)
-            changed += 1
-        return changed
+            joined.append(member)
+        if joined:
+            self._settle_topology(
+                coordinator,
+                lambda: all(
+                    member.group.coordinator.uid == coordinator.uid for member in joined
+                ),
+            )
+        return len(joined)
 
     def group_all(self, coordinator_name: str) -> int:
         """Group the complete discovered household around one room."""
@@ -437,22 +456,35 @@ class SonosController:
         )
 
     def ungroup_speaker(self, speaker_name: str) -> int:
-        """Isolate a room predictably, including when it is the coordinator."""
-        device = self.resolve_speaker(speaker_name, coordinator=False)
-        members = tuple(device.group.members)
-        if len(members) <= 1:
-            return 0
-        if device.group.coordinator.uid != device.uid:
-            device.unjoin()
-            return 1
+        """Take one room out of its group; the other rooms keep the music.
 
-        changed = 0
-        for member in members:
-            if member.uid == device.uid:
-                continue
-            member.unjoin()
-            changed += 1
-        return changed
+        This holds when the room leads the group too: Sonos hands the music
+        to the remaining rooms and the room that left goes quiet.
+        """
+        device = self.resolve_speaker(speaker_name, coordinator=False)
+        if len(device.group.members) <= 1:
+            return 0
+        device.unjoin()
+        self._settle_topology(device, lambda: len(device.group.members) <= 1)
+        return 1
+
+    def _settle_topology(self, device: Any, settled: Callable[[], bool]) -> bool:
+        """Wait until the speakers report the new group layout.
+
+        SoCo keeps the layout it last read for five seconds, and a read taken
+        right after a change can be the old layout. Without this, the next
+        request would address a coordinator that no longer leads the group.
+        """
+        started = self._clock()
+        while True:
+            state = getattr(device, "zone_group_state", None)
+            if state is not None:
+                state.clear_cache()
+            if settled():
+                return True
+            if self._clock() - started >= TOPOLOGY_SETTLE_TIMEOUT:
+                return False
+            self._sleep(TOPOLOGY_SETTLE_POLL)
 
     def switch_to_tv(self, speaker_name: str) -> int:
         """Select the HDMI/optical TV input on a home-theater room."""
@@ -558,6 +590,7 @@ class SonosController:
         """Search a service, queue the best match, and start playback."""
         if not query or not query.strip():
             raise NoResultsError(query)
+        asked = self.resolve_speaker(speaker_name, coordinator=False)
         device = self.resolve_speaker(speaker_name)
         service = self.registry.resolve(service_name)
         provider = self.provider(service, device)
@@ -584,7 +617,7 @@ class SonosController:
         return PlaybackResult(
             title=str(getattr(picked, "title", query)),
             service=service.name,
-            speaker=device.player_name,
+            speaker=asked.player_name,
             category=category,
             artist=artist,
         )

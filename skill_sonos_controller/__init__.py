@@ -33,6 +33,7 @@ from .exceptions import (
     NoSpeakersError,
     PlaybackNotStartedError,
     ServiceNotFoundError,
+    SettingNotAppliedError,
     SpeakerNotFoundError,
 )
 
@@ -447,7 +448,7 @@ class SonosControllerSkill(OVOSSkill):
             )
         except NoSpeakersError:
             self.speak_dialog("error.discovery")
-        except (OSError, SoCoException) as error:
+        except (OSError, SoCoException, SettingNotAppliedError) as error:
             LOG.warning("Sonos %s change failed: %s", option, error)
             self.speak_dialog("error.sonos")
 

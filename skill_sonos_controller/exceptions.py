@@ -39,3 +39,7 @@ class AuthenticationNotSupportedError(SonosControllerError):
 
 class PlaybackNotStartedError(SonosControllerError):
     """The speaker accepted the request but never started playing."""
+
+
+class SettingNotAppliedError(SonosControllerError):
+    """The speaker accepted a setting and did not apply it."""
