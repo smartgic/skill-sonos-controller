@@ -46,6 +46,7 @@ class SkillHarness:
     """Bind the voice helpers without starting an OVOS message bus."""
 
     _refresh_household = SonosControllerSkill._refresh_household
+    _publish_rooms = SonosControllerSkill._publish_rooms
     _message_service = SonosControllerSkill._message_service
     _play_from_message = SonosControllerSkill._play_from_message
     _confirm_playback = SonosControllerSkill._confirm_playback
@@ -69,6 +70,11 @@ class SkillHarness:
         self.dialogs: list[tuple[str, dict, dict]] = []
         self.spoken: list[str] = []
         self.yesno = "no"
+        self.native_langs = ["en-US", "fr-FR"]
+        self.intent_service = MagicMock()
+        self.room_intent_files = ["sonos.next.music.intent", "sonos.group.intent"]
+        self.reregistered: list[tuple[str, str]] = []
+        self._published_rooms: tuple[str, ...] = ()
 
         speaker = SimpleNamespace(
             player_name="Office",
@@ -101,6 +107,17 @@ class SkillHarness:
     @staticmethod
     def _hydrate_message_entities(_message: Message, _intent: str) -> bool:
         return False
+
+    def _room_intent_files(self) -> list[str]:
+        return self.room_intent_files
+
+    def disable_intent(self, intent_file: str) -> bool:
+        self.reregistered.append(("disable", intent_file))
+        return intent_file != "sonos.group.intent"
+
+    def enable_intent(self, intent_file: str) -> bool:
+        self.reregistered.append(("enable", intent_file))
+        return True
 
     def speak_dialog(self, dialog: str, data=None, **kwargs) -> None:
         self.dialogs.append((dialog, data or {}, kwargs))
@@ -176,6 +193,85 @@ def test_discovery_and_service_listing_use_current_household_data():
         "sonos.service.result",
     ]
     assert skill.spoken == ["Office", "Music Library", "Spotify"]
+
+
+def test_discovery_gives_the_room_names_to_the_intent_engines():
+    skill = SkillHarness()
+    skill.controller.speakers = (
+        SimpleNamespace(player_name="Séjour"),
+        SimpleNamespace(player_name="Bureau de Zoé"),
+        SimpleNamespace(player_name="Séjour"),
+        SimpleNamespace(player_name="  "),
+    )
+    skill.controller.refresh.return_value = skill.controller.speakers
+
+    assert skill._refresh_household(announce=False) is True
+
+    rooms = ["Séjour", "Bureau de Zoé"]
+    assert [
+        call.args for call in skill.intent_service.register_entity.call_args_list
+    ] == [
+        ("speaker", rooms, "en-US"),
+        ("group_speaker", rooms, "en-US"),
+        ("speaker", rooms, "fr-FR"),
+        ("group_speaker", rooms, "fr-FR"),
+    ]
+    # A template that was not registered is not brought to life.
+    assert skill.reregistered == [
+        ("disable", "sonos.next.music.intent"),
+        ("enable", "sonos.next.music.intent"),
+        ("disable", "sonos.group.intent"),
+    ]
+
+
+def test_unchanged_rooms_are_not_registered_twice():
+    skill = SkillHarness()
+
+    skill._refresh_household(announce=False)
+    skill._refresh_household(announce=False)
+
+    assert skill.intent_service.register_entity.call_count == 4
+    assert skill.reregistered.count(("enable", "sonos.next.music.intent")) == 1
+
+    skill.controller.speakers = (
+        *skill.controller.speakers,
+        SimpleNamespace(player_name="Cuisine"),
+    )
+    skill.controller.refresh.return_value = skill.controller.speakers
+    skill._refresh_household(announce=False)
+
+    assert skill.intent_service.register_entity.call_count == 8
+    assert skill.intent_service.register_entity.call_args.args[1] == [
+        "Office",
+        "Cuisine",
+    ]
+
+
+def test_a_failed_discovery_leaves_the_registered_rooms_alone():
+    skill = SkillHarness()
+    skill.controller.refresh.return_value = ()
+
+    assert skill._refresh_household(announce=False) is False
+
+    skill.intent_service.register_entity.assert_not_called()
+    assert skill.reregistered == []
+
+
+def test_only_sentences_that_name_a_room_are_registered_again():
+    skill = SkillHarness()
+    templates = {
+        "sonos.next.music.intent": ["Next (on {speaker} | )"],
+        "sonos.group.intent": ["group {speaker} with {group_speaker}"],
+        "sonos.group.all.intent": ["group all the rooms"],
+    }
+    skill.load_lang = lambda lang: SimpleNamespace(
+        load_intent_file=lambda name: templates.get(name, [])
+    )
+
+    found = SonosControllerSkill._room_intent_files(skill)
+
+    assert set(found) >= {"sonos.next.music.intent", "sonos.group.intent"}
+    assert "sonos.group.all.intent" not in found
 
 
 @pytest.mark.parametrize("failure", [OSError("offline"), SoCoException("offline")])
