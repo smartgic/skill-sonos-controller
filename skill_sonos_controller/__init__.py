@@ -49,6 +49,9 @@ DEFAULT_SETTINGS = {
 Handler = TypeVar("Handler", bound=Callable[..., Any])
 CLASSIFIER_INTENT_HANDLERS: dict[str, str] = {}
 
+# The template slots that hold the name of a room.
+ROOM_SLOTS = ("speaker", "group_speaker")
+
 
 def sonos_intent_handler(intent_file: str) -> Callable[[Handler], Handler]:
     """Register an OVOS intent and its model2vec hydration handler together."""
@@ -90,6 +93,7 @@ class SonosControllerSkill(OVOSSkill):
         self.searching_confirmation = True
         self.nato_dict: dict[str, str] = {}
         self._entity_parsers: dict[str, IntentContainer] = {}
+        self._published_rooms: tuple[str, ...] = ()
         super().__init__(bus=bus, skill_id=skill_id, **kwargs)
 
         # The current OVOS loader supplies both values. Keeping unbound
@@ -158,7 +162,50 @@ class SonosControllerSkill(OVOSSkill):
             if announce:
                 self.speak_dialog("error.discovery")
             return False
+        self._publish_rooms()
         return True
+
+    def _room_intent_files(self) -> list[str]:
+        """Return the intent files whose sentences name a room."""
+        resources = self.load_lang(lang=self.lang)
+        markers = tuple("{" + slot + "}" for slot in ROOM_SLOTS)
+        return [
+            intent_file
+            for intent_file in CLASSIFIER_INTENT_HANDLERS
+            if any(
+                marker in template
+                for template in resources.load_intent_file(intent_file)
+                for marker in markers
+            )
+        ]
+
+    def _publish_rooms(self) -> None:
+        """Give the intent engines the room names of this household.
+
+        A classifier engine builds its examples once, when a template is
+        registered, and can only fill a room slot with names it was given
+        before that. Without them "next on office" is compared with "next on"
+        and falls under the match threshold. The rooms are only known after
+        discovery, so they are registered here and every template that names
+        a room is registered again. Engines that extract the room themselves
+        keep accepting any name.
+        """
+        rooms = tuple(
+            dict.fromkeys(
+                str(speaker.player_name).strip()
+                for speaker in self.controller.speakers
+                if str(speaker.player_name).strip()
+            )
+        )
+        if not rooms or rooms == self._published_rooms:
+            return
+        for lang in self.native_langs:
+            for slot in ROOM_SLOTS:
+                self.intent_service.register_entity(slot, list(rooms), lang)
+        for intent_file in self._room_intent_files():
+            if self.disable_intent(intent_file):
+                self.enable_intent(intent_file)
+        self._published_rooms = rooms
 
     @sonos_intent_handler("sonos.discovery.intent")
     def _handle_speaker_discovery(self, message: Message) -> None:

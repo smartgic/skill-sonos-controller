@@ -44,6 +44,10 @@ M2V_PROTOTYPE_PIPELINE = [
     "ovos-m2v-prototype-pipeline-medium",
     "ovos-m2v-prototype-pipeline-low",
 ]
+# A sentence the classifier routes with high confidence once it is loaded.
+WARM_UP_UTTERANCE = "Pause music on Office"
+WARM_UP_EOF_MESSAGES = [*HANDLER_EOF_MESSAGES, "ovos.utterance.handled"]
+MODEL_WARM_UP_TIMEOUT = 180
 
 SLOT_VALUES = {
     "album": "Thriller",
@@ -333,9 +337,38 @@ class LocalizedMiniCroft:
         assert SKILL_ID in self.runtime.plugin_skills
         self.runtime.bus.emit(Message("mycroft.skills.train"))
         sleep(0.25)
+        if requested_pipeline == tuple(M2V_PROTOTYPE_PIPELINE):
+            self._wait_for_model(lang, requested_pipeline)
         self.lang = lang
         self.pipeline = requested_pipeline
         return self.runtime
+
+    def _wait_for_model(self, lang: str, pipeline: tuple[str, ...]) -> None:
+        """Hold the tests until the model2vec model has loaded.
+
+        The pipeline loads its model on a background thread and skips every
+        utterance until it is ready, by design, so the bus is never blocked.
+        A test sent during that window ends unmatched and says nothing about
+        the templates.
+        """
+        deadline = monotonic() + MODEL_WARM_UP_TIMEOUT
+        probe = 0
+        while True:
+            probe += 1
+            capture = CaptureSession(self.runtime, eof_msgs=WARM_UP_EOF_MESSAGES)
+            try:
+                capture.capture(
+                    utterance_message(
+                        WARM_UP_UTTERANCE, lang, pipeline, f"sonos-warm-up-{probe}"
+                    ),
+                    timeout=30,
+                )
+            finally:
+                messages = capture.finish()
+            if "ovos.intent.unmatched" not in {m.msg_type for m in messages}:
+                return
+            assert monotonic() < deadline, "the model2vec model never became ready"
+            sleep(0.5)
 
     def stop(self) -> None:
         if self.runtime is not None:
@@ -435,13 +468,15 @@ def test_service_slot_accepts_runtime_advertised_names(minicroft_factory):
 
     intent_type = f"{SKILL_ID}:sonos.track"
     matched = next(message for message in messages if message.msg_type == intent_type)
-    assert matched.data["service"] == "community radio plus"
+    # The slot keeps the casing the person used; Sonos names are matched
+    # without regard to case further down.
+    assert matched.data["service"].casefold() == "community radio plus"
     search = next(
         kwargs
         for name, _args, kwargs in OfflineSonosController.calls
         if name == "search_and_play"
     )
-    assert search["service_name"] == "community radio plus"
+    assert search["service_name"].casefold() == "community radio plus"
 
 
 LEGACY_PIPELINE_CASES = [
@@ -513,7 +548,7 @@ def test_m2v_classifier_hydrates_freeform_entities(minicroft_factory):
         for name, _args, kwargs in OfflineSonosController.calls
         if name == "search_and_play"
     )
-    assert search == {
+    assert {key: value.casefold() for key, value in search.items()} == {
         "artist": "john lennon",
         "category": "tracks",
         "query": "imagine",
