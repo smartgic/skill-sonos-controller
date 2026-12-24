@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -21,6 +23,9 @@ from .constants import (
     DEFAULT_DISCOVERY_TIMEOUT,
     MUSIC_LIBRARY,
     MUSIC_LIBRARY_CATEGORIES,
+    PLAYBACK_START_GRACE,
+    PLAYBACK_START_POLL,
+    PLAYBACK_START_TIMEOUT,
 )
 from .exceptions import (
     AmbiguousSpeakerError,
@@ -29,6 +34,7 @@ from .exceptions import (
     CategoryNotSupportedError,
     NoResultsError,
     NoSpeakersError,
+    PlaybackNotStartedError,
     ServiceNotFoundError,
     SpeakerNotFoundError,
 )
@@ -48,6 +54,10 @@ _MEDIA_URI_TIMEOUT = 10
 # on-demand SMAPI items when they cannot be inserted into a queue. Both remain
 # directly playable through the provider's getMediaURI endpoint.
 _DIRECT_PLAY_FALLBACK_CODES = frozenset({"800", "804"})
+# A plain AVTransport URI is refused with 714 (illegal MIME type) when the
+# media URL has no audio extension, as TuneIn's playlist endpoints do. The
+# same URL plays when it is announced as a radio stream.
+_ILLEGAL_MIME_TYPE = "714"
 # 701: the transport cannot make this transition (pause on a source that only
 # stops, play with nothing to play). 711: there is no track to seek to (next on
 # the last track, previous on the first, either one on a radio stream). The
@@ -210,8 +220,14 @@ class SonosController:
         music_service_cls: type[MusicService] = MusicService,
         music_library_cls: type[MusicLibrary] = MusicLibrary,
         account_cls: type[Account] = Account,
+        start_timeout: float = PLAYBACK_START_TIMEOUT,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.discovery_timeout = discovery_timeout
+        self.start_timeout = start_timeout
+        self._sleep = sleep
+        self._clock = clock
         self._discoverer = discoverer
         self._music_service_cls = music_service_cls
         self._music_library_cls = music_library_cls
@@ -564,6 +580,7 @@ class SonosController:
             raise NoResultsError(query)
 
         self._start_playback(device, provider, service, picked)
+        self._confirm_started(device)
         return PlaybackResult(
             title=str(getattr(picked, "title", query)),
             service=service.name,
@@ -605,9 +622,58 @@ class SonosController:
             media_uri = str(provider.get_media_uri(item_id) or "")
             if not media_uri:
                 raise
-            device.play_uri(cls._resolve_media_uri(media_uri), title=title)
+            cls._play_stream(
+                device,
+                cls._resolve_media_uri(media_uri),
+                title,
+                is_radio=getattr(item, "item_type", "") == "stream",
+            )
         else:
             device.play_from_queue(0)
+
+    @staticmethod
+    def _play_stream(device: Any, uri: str, title: str, is_radio: bool) -> None:
+        """Start a provider URI, as a radio stream when Sonos requires it.
+
+        Live stations go straight to the radio form. On-demand items are tried
+        as plain media first, so they keep their duration and seeking, and
+        fall back to the radio form only when Sonos refuses the MIME type.
+        """
+        if is_radio:
+            device.play_uri(uri, title=title, force_radio=True)
+            return
+        try:
+            device.play_uri(uri, title=title)
+        except SoCoUPnPException as error:
+            if str(error.error_code) != _ILLEGAL_MIME_TYPE:
+                raise
+            device.play_uri(uri, title=title, force_radio=True)
+
+    def _confirm_started(self, device: Any) -> None:
+        """Wait until the speaker really plays, or report that it did not.
+
+        Sonos accepts a queue or a URI it cannot play: tracks on a share that
+        is offline leave the speaker stopped, and a queue of unplayable items
+        keeps it transitioning while it skips through them. Neither raises.
+        """
+        started = self._clock()
+        state = ""
+        while True:
+            state = self.transport_state(device)
+            if state == "PLAYING":
+                return
+            elapsed = self._clock() - started
+            if elapsed >= self.start_timeout:
+                break
+            if state == "STOPPED" and elapsed >= PLAYBACK_START_GRACE:
+                break
+            self._sleep(PLAYBACK_START_POLL)
+        # Stop a queue that is skipping through items it cannot play.
+        with contextlib.suppress(SoCoException):
+            device.stop()
+        raise PlaybackNotStartedError(
+            f"{device.player_name} did not start playing (state: {state or 'unknown'})"
+        )
 
     @staticmethod
     def _resolve_media_uri(media_uri: str) -> str:
