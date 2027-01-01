@@ -7,4 +7,4 @@ permissions:
 
 jobs:
   license_tests:
-    uses: smartgic/.github/.github/workflows/license_tests.yml@main
+    uses: smartgic/.github/.github/workflows/license_tests.yml@506c8d8f1f59433b44b30f6b0b6de6fbd9d219b4 # main, before 2026-12-30

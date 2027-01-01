@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   ovoscope:
-    uses: OpenVoiceOS/gh-automations/.github/workflows/ovoscope.yml@dev
+    uses: OpenVoiceOS/gh-automations/.github/workflows/ovoscope.yml@b4f7a734532101dfa794c96507e68a55d8fcd26a # dev, before 2026-12-30
     with:
       python_version: "3.11"
       install_extras: test,end2end
